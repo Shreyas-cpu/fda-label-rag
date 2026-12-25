@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FDA Label RAG</title>
+<style>
+:root { color-scheme: light dark; --bg: light-dark(#fff, #15181c); --fg: light-dark(#1b1f24, #e6e8eb);
+  --muted: light-dark(#59626d, #a0a8b2); --line: light-dark(#d5dae0, #343a42); --accent: light-dark(#0b5cad, #7db7f5);
+  --mark: light-dark(#fff0b3, #5a4a10); }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.6 system-ui, sans-serif; }
+main { max-width: 46rem; margin: 0 auto; padding: 2.5rem 1rem 4rem; }
+h1 { font-size: 1.6rem; margin: 0; }
+h2 { font-size: 1.05rem; margin: 2rem 0 .5rem; }
+.muted { color: var(--muted); font-size: .9rem; }
+form { display: flex; gap: .5rem; margin: 1.5rem 0 .75rem; }
+input { flex: 1; min-width: 0; }
+input, button { font: inherit; padding: .6rem .8rem; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
+button { cursor: pointer; }
+form button { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+button:disabled { opacity: .6; cursor: wait; }
+#examples button { font-size: .85rem; padding: .3rem .6rem; margin: 0 .3rem .4rem 0; }
+#answer { white-space: pre-wrap; }
+#answer.quotes p { margin: 0 0 .8rem; padding-left: .8rem; border-left: 2px solid var(--line); }
+.cite { font-size: .75rem; padding: 0 .3rem; margin-left: .2rem; color: var(--accent); }
+details { border-top: 1px solid var(--line); padding: .6rem 0; }
+summary { cursor: pointer; }
+mark { background: var(--mark); color: inherit; }
+a { color: var(--accent); }
+</style>
+<main>
+  <h1>FDA Label RAG</h1>
+  <p class="muted">Answers come only from public FDA drug labels, with sources. Not medical advice.</p>
+  <form><input id="q" aria-label="Question" placeholder="Can I drink grapefruit juice with simvastatin?" minlength="3" maxlength="500" required><button>Ask</button></form>
+  <div id="examples"></div>
+  <details><summary class="muted">Drugs covered</summary><p id="drugs" class="muted"></p></details>
+  <section id="out" aria-live="polite"></section>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+// Text is only ever set through textContent, so label or model text cannot inject HTML.
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const examples = ["Can I drink grapefruit juice with simvastatin?", "What is the boxed warning for warfarin?",
+  "Is lisinopril safe in pregnancy?", "How do ibuprofen and warfarin interact?"];
+for (const x of examples) $("#examples").append(el("button", { type: "button", textContent: x, onclick: () => { $("#q").value = x; ask(); } }));
+fetch("/api/drugs").then(r => r.json()).then(d => $("#drugs").textContent = d.join(", "));
+
+function marked(text, quotes) {
+  const p = el("p"); let pos = 0;
+  const spans = quotes.map(q => q.trim()).filter(Boolean).map(q => [text.indexOf(q), q.length]).filter(s => s[0] >= 0).sort((a, b) => a[0] - b[0]);
+  for (const [start, len] of spans) {
+    if (start < pos) continue;
+    p.append(text.slice(pos, start), el("mark", { textContent: text.slice(start, start + len) }));
+    pos = start + len;
+  }
+  p.append(text.slice(pos));
+  return p;
+}
+
+function show(r) {
+  const quotes = r.sources.map(() => []);
+  const cards = r.sources.map((s, i) => el("details", {}, el("summary", { textContent: `[${i + 1}] ${s.product}: ${s.section}` })));
+  const answer = el("div", { id: "answer", className: r.mode === "claude" ? "" : "quotes" });
+  for (const s of r.segments) {
+    const part = el(r.mode === "claude" ? "span" : "p", { textContent: s.text });
+    for (const n of new Set(s.cites.map(c => c.source))) {
+      part.append(el("button", { className: "cite", textContent: n + 1, ariaLabel: `Show source ${n + 1}`,
+        onclick: () => { cards[n].open = true; cards[n].scrollIntoView({ behavior: "smooth", block: "center" }); } }));
+    }
+    s.cites.forEach(c => quotes[c.source].push(c.quote));
+    answer.append(part);
+  }
+  r.sources.forEach((s, i) => cards[i].append(marked(s.text, quotes[i]),
+    el("p", { className: "muted" }, `${s.manufacturer}, label dated ${s.label_date}. `,
+      el("a", { href: s.url, target: "_blank", rel: "noopener", textContent: "Full label on DailyMed" }))));
+  $("#out").replaceChildren(
+    el("h2", { textContent: r.mode === "claude" ? "Answer" : "Most relevant label text" }),
+    ...(r.note ? [el("p", { className: "muted", textContent: r.note })] : []),
+    answer, el("h2", { textContent: "Sources" }), ...cards);
+}
+
+async function ask() {
+  const button = $("form button");
+  button.disabled = true;
+  history.replaceState(null, "", "?q=" + encodeURIComponent($("#q").value));
+  $("#out").replaceChildren(el("p", { className: "muted", textContent: "Searching labels…" }));
+  try {
+    const r = await fetch("/api/ask", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question: $("#q").value }) });
+    if (!r.ok) throw new Error();
+    show(await r.json());
+  } catch {
+    $("#out").replaceChildren(el("p", { textContent: "Something went wrong. Check that the server is running and the question is 3 to 500 characters." }));
+  }
+  button.disabled = false;
+}
+const linked = new URLSearchParams(location.search).get("q");
+if (linked) { $("#q").value = linked; ask(); }
+$("form").onsubmit = e => { e.preventDefault(); ask(); };
+</script>
+</html>
