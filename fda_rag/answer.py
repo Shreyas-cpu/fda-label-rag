@@ -96,6 +96,10 @@ def _extract(question, sources, n=3):
     sims = embed([s for _, s in found]) @ embed([question])[0]
     score = [sim + 0.5 * len(want & set(tokens(s))) / max(len(want), 1) - 0.03 * i
              for sim, (i, s) in zip(sims, found)]
+    named = index().find_drugs(question)
+    if len(named) > 1:  # prefer sentences that mention the other drug
+        score = [x + any(d != sources[i]["drug"] and d in s.lower() for d in named)
+                 for x, (i, s) in zip(score, found)]
     several = len({c["drug"] for c in sources}) > 1
     out, seen = [], set()
     for j in sorted(range(len(found)), key=lambda j: -score[j]):

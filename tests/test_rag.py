@@ -37,6 +37,14 @@ def test_extractive_quotes_are_verbatim():
             assert c["quote"] in r["sources"][c["source"]]["text"]
 
 
+def test_two_drug_question_quotes_the_interaction():
+    r = answer.ask("How do Advil and Coumadin interact?", llm=False)
+    first = r["segments"][0]
+    drug = r["sources"][first["cites"][0]["source"]]["drug"]
+    other = {"ibuprofen": "warfarin", "warfarin": "ibuprofen"}[drug]
+    assert other in first["cites"][0]["quote"].lower()
+
+
 def test_unknown_drug_is_flagged():
     r = answer.ask("Is zzyzxamab safe?", llm=False)
     assert "No indexed drug" in r["note"]

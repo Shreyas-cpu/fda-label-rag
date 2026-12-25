@@ -103,22 +103,21 @@ class Index:
         """Top k chunks. Naming drugs limits the search to them, sharing k evenly."""
         named = self.find_drugs(question)[:k]
         topic = question.lower()
-        for a, d in self.alias.items():  # the filter already covers the drug name
-            if d in named:
+        for a in sorted(self.alias, key=len, reverse=True):  # the filter covers drug names
+            if self.alias[a] in named:
                 topic = re.sub(rf"\b{re.escape(a)}\b", " ", topic)
-        if len(named) > 1:  # each label mentions the other drug
-            topic = question
-        rankers = []
-        if mode in ("hybrid", "bm25"):
-            rankers.append((1.0, self.bm25(topic)))
-        if mode in ("hybrid", "dense"):
-            rankers.append((0.5, self.vectors @ embed([topic])[0]))
         wanted = {s for pat, names in INTENTS if re.search(pat, question.lower())
                   for s in names.split("|")} if mode == "hybrid" else set()
-        pools = [self.drugs[d] for d in named] or [range(len(self.chunks))]
         ranked = []
-        for pool in pools:
-            pool = np.array(pool)
+        for drug in named or [None]:
+            # with several drugs, look in each label for mentions of the others
+            query = " ".join([topic, *(d for d in named if d != drug)])
+            rankers = []
+            if mode in ("hybrid", "bm25"):
+                rankers.append((1.0, self.bm25(query)))
+            if mode in ("hybrid", "dense"):
+                rankers.append((0.5, self.vectors @ embed([query])[0]))
+            pool = np.array(self.drugs[drug] if drug else range(len(self.chunks)))
             fused = np.zeros(len(pool))
             for weight, scores in rankers:
                 order = np.argsort(-scores[pool], kind="stable")
